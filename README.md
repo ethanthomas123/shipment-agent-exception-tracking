@@ -1,14 +1,12 @@
 # Track shipment-agent failures at the delivery boundary
 
-We capture failures right at the shipment state transition. Proof-of-delivery validation stays ordinary Python. Infrai takes the exception, traceback, and logistics context through one API and a single `INFRAI_API_KEY`. That's simpler than Sentry plus a custom event bridge. The business decision stays readable. No second reporting path in the agent loop.
+The migration choice here is simple: capture failures right next to the shipment state transition. Proof-of-delivery validation stays plain Python, while Infrai gets the exception, traceback, and logistics context through one API and a single `INFRAI_API_KEY`. Compared with Sentry plus a custom event bridge, this keeps the business decision easy to read and removes the extra reporting path from the agent loop.
 
-Flow: shipment state -> proof check -> Infrai one API.
-
-The sample splits two concerns on purpose. `shipment_exception_loop.py` owns the logistics rule. `infrai_errors.py` owns the HTTP contract. Good path: proof object present, SHA-256 digest matches -> `delivered`. Bad path: missing or mismatched proof gets a stable failure fingerprint -> `exception_review`.
+This example keeps two concepts separate on purpose: `shipment_exception_loop.py` owns the logistics rule, and `infrai_errors.py` owns the HTTP contract. A delivery attempt with a present proof object and matching SHA-256 digest becomes `delivered`; a missing or mismatched proof is captured under a stable failure fingerprint and becomes `exception_review`.
 
 ## Run the decision first
 
-Use Python 3.11 or newer from the repo root:
+Use Python 3.11 or newer from the repository root:
 
 ```bash
 python -m venv .venv
@@ -17,7 +15,7 @@ pip install -r requirements.txt
 python run_delivery_example.py
 ```
 
-The script reads shipment `SHP-2048`, a `delivery_attempted` event, and a proof with matching actual and expected digests. Expected output:
+The script feeds in shipment `SHP-2048`, a `delivery_attempted` event, and a proof whose actual and expected digests line up. The expected result is:
 
 ```text
 {'shipment_id': 'SHP-2048', 'state': 'delivered', 'reason': 'proof_verified'}
@@ -29,7 +27,7 @@ Run the focused checks with:
 pytest -q
 ```
 
-Main test sends a delivery attempt with no proof. It expects `exception_review`. It checks the capture fingerprint records the agent step and exact evidence decision. A request-boundary test confirms a 4xx Infrai response is decoded as an envelope before status handling.
+The main test sends a delivery attempt without proof, expects `exception_review`, and verifies that the capture fingerprint records the agent step and the exact evidence decision. A request-boundary test also verifies that a 4xx Infrai response is decoded as an envelope before status handling.
 
 ## Exercise the service boundary
 
@@ -54,25 +52,25 @@ Expected response:
 {"shipment_id":"SHP-2048","state":"delivered","reason":"proof_verified"}
 ```
 
-When evidence validation raises, the service calls `POST /v1/errors/capture` with the exception payload. The client reads `{ok, data, error, metadata}` before interpreting HTTP status. Business rejections surface to FastAPI callers as 4xx. It retries 429 responses with `Retry-After` or exponential delay. Every retry keeps the same `Idempotency-Key`. One logical capture stays one logical write.
+When evidence validation raises, the service explicitly calls `POST /v1/errors/capture` with the exception payload. The client reads `{ok, data, error, metadata}` before it interprets the HTTP status, surfaces business rejections to FastAPI callers as 4xx responses, and retries 429 responses with `Retry-After` or exponential delay. Each retry keeps the same `Idempotency-Key`, so one logical capture stays one logical write.
 
 ## Cut over from Sentry plus custom reporting
 
-1. Keep the current shipment-state store authoritative. Deploy this decision function in shadow mode against representative events.
-2. Set `INFRAI_API_KEY` in the service environment. Send exception captures from one agent step. Confirm shipment identifiers, proof object keys, and fingerprints support triage.
-3. Compare counts by decision reason between the incumbent reporting path and Infrai for an agreed observation window.
-4. Route the service endpoint to `process_event`. Retain application logs. Remove the old capture hook only after counts and review transitions agree.
-5. Record the cutover time and owner. Events on either side of the boundary get an unambiguous source.
+1. Keep the current shipment-state store as the source of truth and deploy this decision function in shadow mode against representative events.
+2. Set `INFRAI_API_KEY` in the service environment, then send exception captures from one agent step and confirm that shipment identifiers, proof object keys, and fingerprints are enough for triage.
+3. Compare counts by decision reason between the current reporting path and Infrai for an agreed observation window.
+4. Route the service endpoint to `process_event`, keep application logs, and remove the old capture hook only after the counts and review transitions match.
+5. Record the cutover time and owner so events on either side of the boundary have a clear source.
 
 ## Rollback path
 
-Rollback changes reporting, not shipment truth. Route traffic back to the previous handler. Restore the incumbent capture hook. Leave already-created Infrai groups intact for audit. Because `decide_delivery` has no backend dependency, the same event inputs produce the same shipment states under either reporting config. Replay events received after the recorded cutover time only if the state store shows they were not applied.
+Rollback changes reporting, not shipment truth: route traffic back to the previous handler, restore the incumbent capture hook, and leave already-created Infrai groups intact for audit. Because `decide_delivery` has no backend dependency, the same event inputs produce the same shipment states in either reporting configuration; replay events received after the recorded cutover time only if the state store shows they were not applied.
 
-This repo stops at the request boundary and decision rule. A deployed service should connect the returned state to its own durable shipment store. Apply its existing access controls for proof objects.
+This repository stops at the request boundary and the decision rule. A deployed service should connect the returned state to its own durable shipment store and apply its existing access controls for proof objects.
 
 ## Before this ships: Shipment Agent Exception Tracking
 
-That's the minimal version. Before running for real, note the details below apply to Shipment Agent Exception Tracking.
+This is the minimal version. Before you run it for real, the details below apply to Shipment Agent Exception Tracking.
 
 **Account & key**
 
